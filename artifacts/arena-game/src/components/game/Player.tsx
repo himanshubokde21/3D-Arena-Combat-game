@@ -1,7 +1,9 @@
-import { useRef, useEffect, useCallback } from "react";
+import { useRef, useEffect } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { useGameState } from "@/hooks/useGameState";
+import { PlayerGun } from "./PlayerGun";
+import { spawnMuzzleFlash } from "./ParticleSystem";
 
 const ARENA_HALF = 19;
 const BASE_SPEED = 8;
@@ -17,6 +19,7 @@ export function Player() {
   const isPointerLocked = useRef(false);
   const lastShot = useRef(0);
   const mouseDown = useRef(false);
+  const isShooting = useRef(false);
   const yaw = useRef(0);
   const pitch = useRef(0);
   const isDead = useRef(false);
@@ -27,63 +30,50 @@ export function Player() {
     isShielded.current = stats.activePowerUp === "shield";
   }, [stats]);
 
-  const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    keys.current[e.key.toLowerCase()] = true;
-  }, []);
-  const handleKeyUp = useCallback((e: KeyboardEvent) => {
-    keys.current[e.key.toLowerCase()] = false;
-  }, []);
-  const handleMouseDown = useCallback((e: MouseEvent) => {
-    if (e.button === 0) mouseDown.current = true;
-  }, []);
-  const handleMouseUp = useCallback((e: MouseEvent) => {
-    if (e.button === 0) mouseDown.current = false;
-  }, []);
-
-  const handleMouseMove = useCallback((e: MouseEvent) => {
-    if (!isPointerLocked.current) return;
-    yaw.current -= e.movementX * 0.002;
-    pitch.current -= e.movementY * 0.002;
-    pitch.current = Math.max(-Math.PI / 3, Math.min(Math.PI / 6, pitch.current));
-  }, []);
-
-  const handleClick = useCallback(() => {
-    const canvas = document.querySelector("canvas");
-    if (canvas && !isPointerLocked.current) {
-      canvas.requestPointerLock();
-    }
-  }, []);
-
-  const handlePointerLockChange = useCallback(() => {
-    isPointerLocked.current = document.pointerLockElement !== null;
-  }, []);
-
   useEffect(() => {
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-    window.addEventListener("mousedown", handleMouseDown);
-    window.addEventListener("mouseup", handleMouseUp);
-    window.addEventListener("mousemove", handleMouseMove);
-    document.addEventListener("click", handleClick);
-    document.addEventListener("pointerlockchange", handlePointerLockChange);
+    const onKeyDown = (e: KeyboardEvent) => { keys.current[e.key.toLowerCase()] = true; };
+    const onKeyUp = (e: KeyboardEvent) => { keys.current[e.key.toLowerCase()] = false; };
+    const onMouseDown = (e: MouseEvent) => { if (e.button === 0) mouseDown.current = true; };
+    const onMouseUp = (e: MouseEvent) => { if (e.button === 0) mouseDown.current = false; };
+    const onMouseMove = (e: MouseEvent) => {
+      if (!isPointerLocked.current) return;
+      yaw.current -= e.movementX * 0.002;
+      pitch.current -= e.movementY * 0.002;
+      pitch.current = Math.max(-Math.PI / 3, Math.min(Math.PI / 6, pitch.current));
+    };
+    const onClick = () => {
+      const canvas = document.querySelector("canvas");
+      if (canvas && !isPointerLocked.current) canvas.requestPointerLock();
+    };
+    const onPLChange = () => {
+      isPointerLocked.current = document.pointerLockElement !== null;
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("mousemove", onMouseMove);
+    document.addEventListener("click", onClick);
+    document.addEventListener("pointerlockchange", onPLChange);
 
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-      window.removeEventListener("mousedown", handleMouseDown);
-      window.removeEventListener("mouseup", handleMouseUp);
-      window.removeEventListener("mousemove", handleMouseMove);
-      document.removeEventListener("click", handleClick);
-      document.removeEventListener("pointerlockchange", handlePointerLockChange);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("mousemove", onMouseMove);
+      document.removeEventListener("click", onClick);
+      document.removeEventListener("pointerlockchange", onPLChange);
     };
-  }, [handleKeyDown, handleKeyUp, handleMouseDown, handleMouseUp, handleMouseMove, handleClick, handlePointerLockChange]);
+  }, []);
 
   useFrame((_, delta) => {
     if (isDead.current) return;
 
-    const speed = statsRef.current.activePowerUp === "speed" ? BASE_SPEED * 1.7 : BASE_SPEED;
+    const speed =
+      statsRef.current.activePowerUp === "speed" ? BASE_SPEED * 1.7 : BASE_SPEED;
 
-    // Movement relative to camera yaw
     const forward = new THREE.Vector3(-Math.sin(yaw.current), 0, -Math.cos(yaw.current));
     const right = new THREE.Vector3(Math.cos(yaw.current), 0, -Math.sin(yaw.current));
 
@@ -100,32 +90,40 @@ export function Player() {
       playerPos.current.z = Math.max(-ARENA_HALF, Math.min(ARENA_HALF, playerPos.current.z));
     }
 
-    // Camera follows player with look
-    camera.position.set(playerPos.current.x, playerPos.current.y + 1.6, playerPos.current.z);
+    camera.position.set(
+      playerPos.current.x,
+      playerPos.current.y + 1.6,
+      playerPos.current.z
+    );
 
     const euler = new THREE.Euler(pitch.current, yaw.current, 0, "YXZ");
     camera.quaternion.setFromEuler(euler);
 
-    // Update player look direction
     const dir = new THREE.Vector3(0, 0, -1);
     dir.applyQuaternion(camera.quaternion);
     dir.y = 0;
     dir.normalize();
     playerDir.current.copy(dir);
 
-    // Auto-shoot or mouse shoot
     const now = Date.now();
-    const cooldown = statsRef.current.activePowerUp === "rapidfire" ? SHOOT_COOLDOWN_RAPID : SHOOT_COOLDOWN_BASE;
+    const cooldown =
+      statsRef.current.activePowerUp === "rapidfire"
+        ? SHOOT_COOLDOWN_RAPID
+        : SHOOT_COOLDOWN_BASE;
+
     if (mouseDown.current && now - lastShot.current > cooldown) {
       lastShot.current = now;
       const bulletDir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
       bulletDir.normalize();
-      const bulletOrigin = playerPos.current.clone().add(new THREE.Vector3(0, 1.4, 0));
+      const bulletOrigin = playerPos.current
+        .clone()
+        .add(new THREE.Vector3(0, 1.4, 0));
       spawnBullet(bulletOrigin, bulletDir, true);
+      spawnMuzzleFlash(bulletOrigin.clone().addScaledVector(bulletDir, 0.5), bulletDir);
+      isShooting.current = true;
     }
   });
 
-  // Expose damage function via ref so EnemyManager can call it
   useEffect(() => {
     (window as any).__takeDamage = (dmg: number) => {
       if (isDead.current || isShielded.current) return;
@@ -138,11 +136,8 @@ export function Player() {
         return { ...s, health: newHealth };
       });
     };
-
-    return () => {
-      delete (window as any).__takeDamage;
-    };
+    return () => { delete (window as any).__takeDamage; };
   }, [setStats, onGameOver]);
 
-  return null;
+  return <PlayerGun isShooting={isShooting} />;
 }
