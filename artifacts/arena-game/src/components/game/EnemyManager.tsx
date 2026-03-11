@@ -1,4 +1,4 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { useGameState } from "@/hooks/useGameState";
@@ -19,9 +19,9 @@ function randomSpawnPos(): THREE.Vector3 {
   const edgeDist = ARENA_HALF - 1;
   switch (side) {
     case 0: return new THREE.Vector3(spread, 0.5, -edgeDist);
-    case 1: return new THREE.Vector3(spread, 0.5, edgeDist);
+    case 1: return new THREE.Vector3(spread, 0.5,  edgeDist);
     case 2: return new THREE.Vector3(-edgeDist, 0.5, spread);
-    default: return new THREE.Vector3(edgeDist, 0.5, spread);
+    default: return new THREE.Vector3( edgeDist, 0.5, spread);
   }
 }
 
@@ -35,29 +35,128 @@ const WAVE_CONFIGS: { types: EnemyType[]; count: number }[] = [
 
 const ENEMY_COLORS: Record<EnemyType, THREE.Color> = {
   basic: new THREE.Color("#ef4444"),
-  fast: new THREE.Color("#f97316"),
-  tank: new THREE.Color("#7c3aed"),
+  fast:  new THREE.Color("#f97316"),
+  tank:  new THREE.Color("#7c3aed"),
 };
 
-const DEATH_COLORS: Record<EnemyType, string> = {
+const LIGHT_COLORS: Record<EnemyType, string> = {
   basic: "#ff2222",
-  fast: "#ff8800",
-  tank: "#aa44ff",
+  fast:  "#ff8822",
+  tank:  "#9944ff",
 };
+
+function getSize(type: EnemyType): [number, number, number] {
+  switch (type) {
+    case "basic": return [0.7, 1.2, 0.7];
+    case "fast":  return [0.5, 0.9, 0.5];
+    case "tank":  return [1.0, 1.5, 1.0];
+  }
+}
+
+// Single enemy visual component with its own shader material
+function EnemyMesh({
+  enemyId,
+  type,
+  healthPct,
+  groupRef,
+  shaderRef,
+}: {
+  enemyId: string;
+  type: EnemyType;
+  healthPct: number;
+  groupRef: (g: THREE.Group | null) => void;
+  shaderRef: (m: THREE.ShaderMaterial | null) => void;
+}) {
+  const size = getSize(type);
+  const color = ENEMY_COLORS[type];
+  const lightColor = LIGHT_COLORS[type];
+
+  const mat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: enemyVertexShader,
+        fragmentShader: enemyFragmentShader,
+        uniforms: {
+          uTime:   { value: 0 },
+          uColor:  { value: color.clone() },
+          uHealth: { value: healthPct },
+        },
+      }),
+    // Only create once per enemy mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [enemyId]
+  );
+
+  // Pass ref up
+  useEffect(() => {
+    shaderRef(mat);
+    return () => shaderRef(null);
+  }, [mat, shaderRef]);
+
+  return (
+    <group ref={groupRef}>
+      {/* Shader body */}
+      <mesh castShadow material={mat}>
+        <boxGeometry args={size} />
+      </mesh>
+
+      {/* Point light */}
+      <pointLight color={lightColor} intensity={1.5} distance={4} decay={2} />
+
+      {/* Health bar (always faces camera via billboard — simplified: just flat) */}
+      <group position={[0, size[1] / 2 + 0.45, 0]}>
+        <mesh>
+          <planeGeometry args={[1, 0.12]} />
+          <meshBasicMaterial color="#111111" />
+        </mesh>
+        <mesh position={[(healthPct - 1) * 0.5, 0, 0.002]}>
+          <planeGeometry args={[healthPct, 0.1]} />
+          <meshBasicMaterial color={healthPct > 0.5 ? "#22c55e" : "#ef4444"} />
+        </mesh>
+      </group>
+
+      {/* Eye */}
+      <mesh position={[0, size[1] * 0.18, -size[2] / 2 - 0.01]}>
+        <planeGeometry args={[0.28, 0.07]} />
+        <meshBasicMaterial color="white" />
+      </mesh>
+      <pointLight position={[0, size[1] * 0.18, -size[2] / 2]} color="white" intensity={0.5} distance={1.5} />
+
+      {/* Tank shoulder plates */}
+      {type === "tank" && (
+        <>
+          <mesh position={[-0.65, 0.3, 0]} castShadow>
+            <boxGeometry args={[0.3, 0.5, 0.6]} />
+            <meshStandardMaterial color="#4c1d95" emissive="#7c3aed" emissiveIntensity={0.4} metalness={0.9} roughness={0.2} />
+          </mesh>
+          <mesh position={[0.65, 0.3, 0]} castShadow>
+            <boxGeometry args={[0.3, 0.5, 0.6]} />
+            <meshStandardMaterial color="#4c1d95" emissive="#7c3aed" emissiveIntensity={0.4} metalness={0.9} roughness={0.2} />
+          </mesh>
+        </>
+      )}
+
+      {/* Fast fin */}
+      {type === "fast" && (
+        <mesh position={[0, size[1] * 0.5, 0]} castShadow>
+          <coneGeometry args={[0.1, 0.4, 4]} />
+          <meshStandardMaterial color="#f97316" emissive="#f97316" emissiveIntensity={1} />
+        </mesh>
+      )}
+    </group>
+  );
+}
 
 export function EnemyManager() {
-  const { enemies, spawnEnemy, playerPos, spawnBullet, setStats, damageEnemy } = useGameState();
-  const statsRef = useRef({ wave: 1 });
+  const { enemies, spawnEnemy, playerPos, spawnBullet, setStats } = useGameState();
   const waveRef = useRef(1);
   const waveInProgress = useRef(false);
   const waveStartTime = useRef(0);
   const lastEnemyShotTime = useRef<Map<string, number>>(new Map());
   const groupRefs = useRef<Map<string, THREE.Group>>(new Map());
   const shaderRefs = useRef<Map<string, THREE.ShaderMaterial>>(new Map());
-  const deadSet = useRef<Set<string>>(new Set());
-
-  // Track previous enemy count to detect kills
   const prevEnemyIds = useRef<Set<string>>(new Set());
+  const deadSet = useRef<Set<string>>(new Set());
 
   const spawnWave = (wave: number) => {
     const cfg = WAVE_CONFIGS[Math.min(wave - 1, WAVE_CONFIGS.length - 1)];
@@ -84,7 +183,7 @@ export function EnemyManager() {
     const now = Date.now();
     const t = state.clock.getElapsedTime();
 
-    // Wave management
+    // Wave clear check
     if (
       waveInProgress.current &&
       enemies.current.length === 0 &&
@@ -94,7 +193,6 @@ export function EnemyManager() {
       const nextWave = waveRef.current + 1;
       waveRef.current = nextWave;
       setStats((s) => ({ ...s, wave: nextWave }));
-
       setTimeout(() => {
         waveInProgress.current = true;
         waveStartTime.current = Date.now();
@@ -102,7 +200,7 @@ export function EnemyManager() {
       }, 3000);
     }
 
-    // Detect removed enemies (killed) → spawn death explosion
+    // Death particle detection
     const currentIds = new Set(enemies.current.map((e) => e.id));
     for (const id of prevEnemyIds.current) {
       if (!currentIds.has(id) && !deadSet.current.has(id)) {
@@ -122,17 +220,15 @@ export function EnemyManager() {
       const toPlayer = new THREE.Vector3().subVectors(playerPos.current, enemy.position);
       const dist = toPlayer.length();
 
-      // Movement
+      // Move
       if (dist > MELEE_RANGE) {
-        const moveSpeed = enemy.speed;
-        enemy.position.addScaledVector(toPlayer.clone().normalize(), moveSpeed * delta);
+        enemy.position.addScaledVector(toPlayer.clone().normalize(), enemy.speed * delta);
         enemy.position.x = Math.max(-ARENA_HALF, Math.min(ARENA_HALF, enemy.position.x));
         enemy.position.z = Math.max(-ARENA_HALF, Math.min(ARENA_HALF, enemy.position.z));
       }
 
-      // Idle bob animation
+      // Bob + orient
       const bobY = Math.sin(t * 2.5 + parseFloat(enemy.id.slice(1)) * 0.7) * 0.08;
-
       const group = groupRefs.current.get(enemy.id);
       if (group) {
         group.position.copy(enemy.position);
@@ -147,16 +243,14 @@ export function EnemyManager() {
         mat.uniforms.uHealth.value = enemy.health / enemy.maxHealth;
       }
 
-      // Melee attack
+      // Melee
       if (dist < MELEE_RANGE && now - enemy.lastAttack > ATTACK_COOLDOWN) {
         enemy.lastAttack = now;
         const dmg = enemy.type === "tank" ? 20 : 10;
-        if (typeof (window as any).__takeDamage === "function") {
-          (window as any).__takeDamage(dmg);
-        }
+        (window as any).__takeDamage?.(dmg);
       }
 
-      // Ranged attack
+      // Ranged
       if (
         (enemy.type === "basic" || enemy.type === "tank") &&
         dist < SHOOT_RANGE &&
@@ -169,120 +263,34 @@ export function EnemyManager() {
           const shootDir = toPlayer.clone().normalize();
           shootDir.y = 0;
           shootDir.normalize();
-          const bulletOrigin = enemy.position
-            .clone()
-            .add(new THREE.Vector3(0, 0.8, 0))
-            .addScaledVector(shootDir, 0.6);
-          spawnBullet(bulletOrigin, shootDir, false);
+          spawnBullet(
+            enemy.position.clone().add(new THREE.Vector3(0, 0.8, 0)).addScaledVector(shootDir, 0.6),
+            shootDir,
+            false
+          );
         }
       }
     }
   });
 
-  const getSize = (type: EnemyType): [number, number, number] => {
-    switch (type) {
-      case "basic": return [0.7, 1.2, 0.7];
-      case "fast": return [0.5, 0.9, 0.5];
-      case "tank": return [1.0, 1.5, 1.0];
-    }
-  };
-
-  const getLightColor = (type: EnemyType): string => {
-    switch (type) {
-      case "basic": return "#ff2222";
-      case "fast": return "#ff8822";
-      case "tank": return "#9944ff";
-    }
-  };
-
   return (
     <group>
-      {enemies.current.map((enemy) => {
-        const size = getSize(enemy.type);
-        const color = ENEMY_COLORS[enemy.type];
-        const healthPct = enemy.health / enemy.maxHealth;
-
-        return (
-          <group
-            key={enemy.id}
-            ref={(g) => {
-              if (g) groupRefs.current.set(enemy.id, g);
-            }}
-            position={enemy.position.toArray()}
-          >
-            {/* Body with shader */}
-            <mesh castShadow>
-              <boxGeometry args={size} />
-              <shaderMaterial
-                ref={(mat) => {
-                  if (mat) shaderRefs.current.set(enemy.id, mat as THREE.ShaderMaterial);
-                }}
-                vertexShader={enemyVertexShader}
-                fragmentShader={enemyFragmentShader}
-                uniforms={{
-                  uTime: { value: 0 },
-                  uColor: { value: color },
-                  uHealth: { value: healthPct },
-                }}
-              />
-            </mesh>
-
-            {/* Point light emanating from enemy */}
-            <pointLight
-              color={getLightColor(enemy.type)}
-              intensity={1.5}
-              distance={4}
-              decay={2}
-            />
-
-            {/* Health bar */}
-            <group position={[0, size[1] / 2 + 0.45, 0]} rotation={[0, 0, 0]}>
-              <mesh>
-                <planeGeometry args={[1, 0.12]} />
-                <meshBasicMaterial color="#111111" />
-              </mesh>
-              <mesh position={[(healthPct - 1) * 0.5, 0, 0.002]}>
-                <planeGeometry args={[healthPct, 0.1]} />
-                <meshBasicMaterial color={healthPct > 0.5 ? "#22c55e" : "#ef4444"} />
-              </mesh>
-            </group>
-
-            {/* Eye glow */}
-            <mesh position={[0, size[1] * 0.18, -size[2] / 2 - 0.01]}>
-              <planeGeometry args={[0.28, 0.07]} />
-              <meshBasicMaterial color="white" />
-            </mesh>
-            <pointLight
-              position={[0, size[1] * 0.18, -size[2] / 2]}
-              color="white"
-              intensity={0.5}
-              distance={1.5}
-            />
-
-            {/* Tank extra: shoulder plates */}
-            {enemy.type === "tank" && (
-              <>
-                <mesh position={[-0.65, 0.3, 0]} castShadow>
-                  <boxGeometry args={[0.3, 0.5, 0.6]} />
-                  <meshStandardMaterial color="#4c1d95" emissive="#7c3aed" emissiveIntensity={0.4} metalness={0.9} roughness={0.2} />
-                </mesh>
-                <mesh position={[0.65, 0.3, 0]} castShadow>
-                  <boxGeometry args={[0.3, 0.5, 0.6]} />
-                  <meshStandardMaterial color="#4c1d95" emissive="#7c3aed" emissiveIntensity={0.4} metalness={0.9} roughness={0.2} />
-                </mesh>
-              </>
-            )}
-
-            {/* Fast enemy extra: fin */}
-            {enemy.type === "fast" && (
-              <mesh position={[0, size[1] * 0.5, 0]} castShadow>
-                <coneGeometry args={[0.1, 0.4, 4]} />
-                <meshStandardMaterial color="#f97316" emissive="#f97316" emissiveIntensity={1} />
-              </mesh>
-            )}
-          </group>
-        );
-      })}
+      {enemies.current.map((enemy) => (
+        <EnemyMesh
+          key={enemy.id}
+          enemyId={enemy.id}
+          type={enemy.type}
+          healthPct={enemy.health / enemy.maxHealth}
+          groupRef={(g) => {
+            if (g) groupRefs.current.set(enemy.id, g);
+            else groupRefs.current.delete(enemy.id);
+          }}
+          shaderRef={(m) => {
+            if (m) shaderRefs.current.set(enemy.id, m);
+            else shaderRefs.current.delete(enemy.id);
+          }}
+        />
+      ))}
     </group>
   );
 }
